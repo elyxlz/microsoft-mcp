@@ -1,9 +1,11 @@
 import base64
 import datetime as dt
 import pathlib as pl
-from typing import Any
+from typing import Any, Literal
 from fastmcp import FastMCP
+import httpx
 from . import graph, auth
+from .security import validate_read_path, validate_write_path
 
 mcp = FastMCP("microsoft-mcp")
 
@@ -217,13 +219,14 @@ def create_email_draft(
     body: str,
     cc: str | list[str] | None = None,
     attachments: str | list[str] | None = None,
+    content_type: Literal["Text", "HTML"] = "Text",
 ) -> dict[str, Any]:
     """Create an email draft with file path(s) as attachments"""
     to_list = [to] if isinstance(to, str) else to
 
     message = {
         "subject": subject,
-        "body": {"contentType": "Text", "content": body},
+        "body": {"contentType": content_type, "content": body},
         "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_list],
     }
 
@@ -242,7 +245,7 @@ def create_email_draft(
             [attachments] if isinstance(attachments, str) else attachments
         )
         for file_path in attachment_paths:
-            path = pl.Path(file_path).expanduser().resolve()
+            path = validate_read_path(file_path)
             content_bytes = path.read_bytes()
             att_size = len(content_bytes)
             att_name = path.name
@@ -293,13 +296,14 @@ def send_email(
     body: str,
     cc: str | list[str] | None = None,
     attachments: str | list[str] | None = None,
+    content_type: Literal["Text", "HTML"] = "Text",
 ) -> dict[str, str]:
     """Send an email immediately with file path(s) as attachments"""
     to_list = [to] if isinstance(to, str) else to
 
     message = {
         "subject": subject,
-        "body": {"contentType": "Text", "content": body},
+        "body": {"contentType": content_type, "content": body},
         "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_list],
     }
 
@@ -319,7 +323,7 @@ def send_email(
             [attachments] if isinstance(attachments, str) else attachments
         )
         for file_path in attachment_paths:
-            path = pl.Path(file_path).expanduser().resolve()
+            path = validate_read_path(file_path)
             content_bytes = path.read_bytes()
             att_size = len(content_bytes)
             att_name = path.name
@@ -353,7 +357,7 @@ def send_email(
         to_list = [to] if isinstance(to, str) else to
         message = {
             "subject": subject,
-            "body": {"contentType": "Text", "content": body},
+            "body": {"contentType": content_type, "content": body},
             "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_list],
         }
         if cc:
@@ -454,19 +458,29 @@ def move_email(
 
 
 @mcp.tool
-def reply_to_email(account_id: str, email_id: str, body: str) -> dict[str, str]:
+def reply_to_email(
+    account_id: str,
+    email_id: str,
+    body: str,
+    content_type: Literal["Text", "HTML"] = "Text",
+) -> dict[str, str]:
     """Reply to an email (sender only)"""
     endpoint = f"/me/messages/{email_id}/reply"
-    payload = {"message": {"body": {"contentType": "Text", "content": body}}}
+    payload = {"message": {"body": {"contentType": content_type, "content": body}}}
     graph.request("POST", endpoint, account_id, json=payload)
     return {"status": "sent"}
 
 
 @mcp.tool
-def reply_all_email(account_id: str, email_id: str, body: str) -> dict[str, str]:
+def reply_all_email(
+    account_id: str,
+    email_id: str,
+    body: str,
+    content_type: Literal["Text", "HTML"] = "Text",
+) -> dict[str, str]:
     """Reply to all recipients of an email"""
     endpoint = f"/me/messages/{email_id}/replyAll"
-    payload = {"message": {"body": {"contentType": "Text", "content": body}}}
+    payload = {"message": {"body": {"contentType": content_type, "content": body}}}
     graph.request("POST", endpoint, account_id, json=payload)
     return {"status": "sent"}
 
@@ -524,6 +538,7 @@ def create_event(
     body: str | None = None,
     attendees: str | list[str] | None = None,
     timezone: str = "UTC",
+    content_type: Literal["Text", "HTML"] = "Text",
 ) -> dict[str, Any]:
     """Create a calendar event"""
     event = {
@@ -536,7 +551,7 @@ def create_event(
         event["location"] = {"displayName": location}
 
     if body:
-        event["body"] = {"contentType": "Text", "content": body}
+        event["body"] = {"contentType": content_type, "content": body}
 
     if attendees:
         attendees_list = [attendees] if isinstance(attendees, str) else attendees
@@ -552,7 +567,10 @@ def create_event(
 
 @mcp.tool
 def update_event(
-    event_id: str, updates: dict[str, Any], account_id: str
+    event_id: str,
+    updates: dict[str, Any],
+    account_id: str,
+    content_type: Literal["Text", "HTML"] = "Text",
 ) -> dict[str, Any]:
     """Update event properties"""
     formatted_updates = {}
@@ -572,7 +590,10 @@ def update_event(
     if "location" in updates:
         formatted_updates["location"] = {"displayName": updates["location"]}
     if "body" in updates:
-        formatted_updates["body"] = {"contentType": "Text", "content": updates["body"]}
+        formatted_updates["body"] = {
+            "contentType": content_type,
+            "content": updates["body"],
+        }
 
     result = graph.request(
         "PATCH", f"/me/events/{event_id}", account_id, json=formatted_updates
@@ -582,11 +603,19 @@ def update_event(
 
 @mcp.tool
 def delete_event(
-    account_id: str, event_id: str, send_cancellation: bool = True
+    account_id: str,
+    event_id: str,
+    send_cancellation: bool = True,
+    comment: str | None = None,
 ) -> dict[str, str]:
     """Delete or cancel a calendar event"""
     if send_cancellation:
-        graph.request("POST", f"/me/events/{event_id}/cancel", account_id, json={})
+        graph.request(
+            "POST",
+            f"/me/events/{event_id}/cancel",
+            account_id,
+            json={"Comment": comment or ""},
+        )
     else:
         graph.request("DELETE", f"/me/events/{event_id}", account_id)
     return {"status": "deleted"}
@@ -748,7 +777,7 @@ def list_files(
 @mcp.tool
 def get_file(file_id: str, account_id: str, download_path: str) -> dict[str, Any]:
     """Download a file from OneDrive to local path"""
-    import subprocess
+    path = validate_write_path(download_path)
 
     metadata = graph.request("GET", f"/me/drive/items/{file_id}", account_id)
     if not metadata:
@@ -758,21 +787,17 @@ def get_file(file_id: str, account_id: str, download_path: str) -> dict[str, Any
     if not download_url:
         raise ValueError("No download URL available for this file")
 
-    try:
-        subprocess.run(
-            ["curl", "-L", "-o", download_path, download_url],
-            check=True,
-            capture_output=True,
-        )
+    response = httpx.get(download_url, follow_redirects=True, timeout=60.0)
+    response.raise_for_status()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(response.content)
 
-        return {
-            "path": download_path,
-            "name": metadata.get("name", "unknown"),
-            "size_mb": round(metadata.get("size", 0) / (1024 * 1024), 2),
-            "mime_type": metadata.get("file", {}).get("mimeType") if metadata else None,
-        }
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Failed to download file: {e.stderr.decode()}")
+    return {
+        "path": str(path),
+        "name": metadata.get("name", "unknown"),
+        "size_mb": round(metadata.get("size", 0) / (1024 * 1024), 2),
+        "mime_type": metadata.get("file", {}).get("mimeType") if metadata else None,
+    }
 
 
 @mcp.tool
@@ -780,7 +805,7 @@ def create_file(
     onedrive_path: str, local_file_path: str, account_id: str
 ) -> dict[str, Any]:
     """Upload a local file to OneDrive"""
-    path = pl.Path(local_file_path).expanduser().resolve()
+    path = validate_read_path(local_file_path)
     data = path.read_bytes()
     result = graph.upload_large_file(
         f"/me/drive/root:/{onedrive_path}:", data, account_id
@@ -793,7 +818,7 @@ def create_file(
 @mcp.tool
 def update_file(file_id: str, local_file_path: str, account_id: str) -> dict[str, Any]:
     """Update OneDrive file content from a local file"""
-    path = pl.Path(local_file_path).expanduser().resolve()
+    path = validate_read_path(local_file_path)
     data = path.read_bytes()
     result = graph.upload_large_file(f"/me/drive/items/{file_id}", data, account_id)
     if not result:
@@ -813,6 +838,8 @@ def get_attachment(
     email_id: str, attachment_id: str, save_path: str, account_id: str
 ) -> dict[str, Any]:
     """Download email attachment to a specified file path"""
+    path = validate_write_path(save_path)
+
     result = graph.request(
         "GET", f"/me/messages/{email_id}/attachments/{attachment_id}", account_id
     )
@@ -824,7 +851,6 @@ def get_attachment(
         raise ValueError("Attachment content not available")
 
     # Save attachment to file
-    path = pl.Path(save_path).expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     content_bytes = base64.b64decode(result["contentBytes"])
     path.write_bytes(content_bytes)
