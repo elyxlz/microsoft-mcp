@@ -135,8 +135,23 @@ def list_emails(
     folder: str = "inbox",
     limit: int = 10,
     include_body: bool = True,
+    filter: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List emails from specified folder"""
+    """List emails from specified folder
+
+    Args:
+        account_id: The account ID
+        folder: Mail folder (inbox, sent, drafts, deleted, junk, archive)
+        limit: Maximum number of emails to return
+        include_body: Whether to include email body content
+        filter: OData $filter query string for filtering emails.
+            Examples:
+            - "from/emailAddress/address eq 'sender@example.com'"
+            - "subject eq 'Meeting Notes'"
+            - "receivedDateTime ge 2024-01-01"
+            - "hasAttachments eq true"
+            - "isRead eq false"
+    """
     folder_path = FOLDERS.get(folder.casefold(), folder)
 
     if include_body:
@@ -147,8 +162,13 @@ def list_emails(
     params = {
         "$top": min(limit, 100),
         "$select": select_fields,
-        "$orderby": "receivedDateTime desc",
     }
+
+    if filter:
+        # Personal accounts don't support $filter + $orderby on different fields
+        params["$filter"] = filter
+    else:
+        params["$orderby"] = "receivedDateTime desc"
 
     emails = list(
         graph.request_paginated(
